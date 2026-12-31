@@ -490,21 +490,9 @@
   <div class="sheet-gruppe" style="margin-top:18px">
     <div class="sheet-zeile">
       <div>
-        <div class="name">KI-Anbieter</div>
-        <div class="unter">Auto = Gratis-Dienst ohne Schlüssel</div>
+        <div class="name">Eigener Assistent</div>
+        <div class="unter">Läuft lokal auf dem Gerät (nur in der App)</div>
       </div>
-      <select id="ki-provider" style="background:var(--karte-hell);color:var(--text);border:1px solid var(--trenner);border-radius:8px;padding:6px 8px;font-size:14px">
-        <option value="auto">Auto</option>
-        <option value="groq">Groq</option>
-        <option value="gemini">Gemini</option>
-      </select>
-    </div>
-    <div class="sheet-zeile">
-      <div>
-        <div class="name">API-Schlüssel</div>
-        <div class="unter">Bleibt nur auf diesem Gerät</div>
-      </div>
-      <input type="password" id="ki-key" placeholder="Schlüssel einfügen" style="width:150px;background:var(--karte-hell);color:var(--text);border:1px solid var(--trenner);border-radius:8px;padding:6px 8px;font-size:13px">
     </div>
   </div>
   <input type="file" id="import-datei" accept=".json,application/json" style="display:none">
@@ -1132,16 +1120,20 @@
 
   var kiProvFeld = document.getElementById('ki-provider');
   var kiKeyFeld = document.getElementById('ki-key');
-  kiProvFeld.value = einstellungen.kiProvider;
-  kiKeyFeld.value = einstellungen.kiKey;
-  kiProvFeld.addEventListener('change', function () {
-    einstellungen.kiProvider = kiProvFeld.value;
-    EinstellungenSpeichern();
-  });
-  kiKeyFeld.addEventListener('change', function () {
-    einstellungen.kiKey = kiKeyFeld.value.trim();
-    EinstellungenSpeichern();
-  });
+  if (kiProvFeld) {
+    kiProvFeld.value = einstellungen.kiProvider;
+    kiProvFeld.addEventListener('change', function () {
+      einstellungen.kiProvider = kiProvFeld.value;
+      EinstellungenSpeichern();
+    });
+  }
+  if (kiKeyFeld) {
+    kiKeyFeld.value = einstellungen.kiKey;
+    kiKeyFeld.addEventListener('change', function () {
+      einstellungen.kiKey = kiKeyFeld.value.trim();
+      EinstellungenSpeichern();
+    });
+  }
 
   /* Export / Import */
   document.getElementById('export').addEventListener('click', function () {
@@ -1203,7 +1195,9 @@
     if (kiVerlauf.length === 0) {
       var s = document.createElement('div');
       s.className = 'ki-msg system';
-      s.textContent = 'Hallo! Frag mich alles. Der KI-Dienst ist kostenlos und braucht keine Anmeldung.';
+      s.textContent = window.LlmBridge
+        ? 'Hallo! Ich bin dein lokaler Assistent. Frag mich was - oder lass mich Termine eintragen.'
+        : 'Hallo! In der App bin ich ein lokaler Assistent ohne Cloud. Im Browser bin ich nur Vorschau.';
       v.appendChild(s);
     }
     kiVerlauf.forEach(function (m) {
@@ -1262,53 +1256,93 @@
     }
   }
 
+  var MODELL_URL = 'https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf';
+
+  function bauePrompt(nachrichten) {
+    var teile = [];
+    nachrichten.forEach(function (m) {
+      var rolle = m.role === 'system' ? 'system' : (m.role === 'user' ? 'user' : 'assistant');
+      teile.push('<|im_start|>' + rolle + '\n' + m.content + '<|im_end|>\n');
+    });
+    teile.push('<|im_start|>assistant\n');
+    return teile.join('');
+  }
+
   function kiAnfrage(nachrichten) {
-    var provider = einstellungen.kiProvider || 'auto';
-    var key = (einstellungen.kiKey || '').trim();
-    if (provider === 'groq' && key) {
-      return fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
-        body: JSON.stringify({ model: 'llama-3.3-70b-versatile', messages: nachrichten })
-      }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.json(); })
-        .then(function (j) { return j.choices[0].message.content; });
-    }
-    if (provider === 'gemini' && key) {
-      var inhalte = [];
-      nachrichten.forEach(function (mm) {
-        if (mm.role === 'system') { return; }
-        inhalte.push({ role: mm.role === 'user' ? 'user' : 'model', parts: [{ text: mm.content }] });
-      });
-      var sys = null;
-      nachrichten.forEach(function (mm) { if (mm.role === 'system') { sys = mm; } });
-      var body = { contents: inhalte };
-      if (sys) { body.systemInstruction = { parts: [{ text: sys.content }] }; }
-      return fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=' + encodeURIComponent(key), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.json(); })
-        .then(function (j) { return j.candidates[0].content.parts[0].text; });
-    }
-    return fetch('https://text.pollinations.ai/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: nachrichten })
-    }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.text(); })
-      .then(function (t) {
-        var text2 = t.trim();
-        try {
-          var j = JSON.parse(text2);
-          if (j && j.choices && j.choices[0] && j.choices[0].message) { text2 = j.choices[0].message.content; }
-        } catch (e) {}
-        return text2;
-      });
+    return new Promise(function (resolve, reject) {
+      if (!window.LlmBridge || !window.LlmBridge.modellBereit()) {
+        reject(new Error('modell-nicht-geladen'));
+        return;
+      }
+      var id = 'llmCb' + Date.now();
+      window[id] = function (antwort) {
+        delete window[id];
+        resolve(antwort);
+      };
+      window.LlmBridge.frage(bauePrompt(nachrichten), 300, id);
+    });
+  }
+
+  function zeigeLadeKarte() {
+    var v = document.getElementById('ki-verlauf');
+    if (document.getElementById('lade-karte')) { return; }
+    var karte = document.createElement('div');
+    karte.id = 'lade-karte';
+    karte.style.cssText = 'background:rgba(44,44,46,.75);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px;align-self:stretch;';
+    var text = document.createElement('div');
+    text.style.cssText = 'font-size:14px;line-height:1.4;';
+    text.textContent = window.LlmBridge
+      ? 'Für den eigenen Assistant wird das Modell einmalig geladen (~2 GB). Danach läuft alles offline auf deinem Gerät.'
+      : 'Der eigene Assistent läuft nur in der Android-App (lokales Modell). Im Browser ist der Chat nur zur UI-Vorschau da.';
+    var knopf = document.createElement('button');
+    knopf.className = 'btn';
+    knopf.textContent = 'Assistant-Modell laden';
+    if (!window.LlmBridge) { knopf.style.display = 'none'; }
+    knopf.addEventListener('click', function () {
+      knopf.disabled = true;
+      knopf.textContent = 'Lädt ...';
+      var id = 'llmLade' + Date.now();
+      window[id] = function (payload) {
+        if (payload.indexOf('fortschritt:') === 0) {
+          knopf.textContent = 'Lädt ... ' + payload.replace('fortschritt:', '');
+          return;
+        }
+        if (payload === 'fertig') {
+          var id2 = 'llmLade2' + Date.now();
+          window[id2] = function (ok) {
+            delete window[id2];
+            var k = document.getElementById('lade-karte');
+            if (k && k.parentNode) { k.parentNode.removeChild(k); }
+            if (ok === '1') {
+              kiVerlauf.push({ rol: 'system', text: 'Assistant-Modell ist geladen. Frag mich was!' });
+              kiZeichnen();
+            } else {
+              hinweis('Laden fehlgeschlagen', 'Modell konnte nicht geladen werden.');
+            }
+          };
+          window.LlmBridge.ladeStandard(id2);
+          return;
+        }
+        knopf.disabled = false;
+        knopf.textContent = 'Nochmal versuchen';
+        hinweis('Laden fehlgeschlagen', payload);
+      };
+      window.LlmBridge.ladeModellDatei(MODELL_URL, id);
+    });
+    karte.appendChild(text);
+    karte.appendChild(knopf);
+    v.appendChild(karte);
+    v.scrollTop = v.scrollHeight;
   }
 
   function kiSenden() {
     var eingabe = document.getElementById('ki-input');
     var text = eingabe.value.trim();
     if (!text || kiBeschaeftigt) { return; }
+    if (!window.LlmBridge || !window.LlmBridge.modellBereit()) {
+      zeigeLadeKarte();
+      return;
+    }
     kiVerlauf.push({ rol: 'user', text: text });
     eingabe.value = '';
     speichereSchluessel('fakeos-ki-v1', kiVerlauf.slice(-20));
@@ -1356,6 +1390,9 @@
   document.getElementById('ki-fab').addEventListener('click', function () {
     document.getElementById('ki-overlay').classList.add('offen');
     kiZeichnen();
+    if (!window.LlmBridge || !window.LlmBridge.modellBereit()) {
+      zeigeLadeKarte();
+    }
     document.getElementById('ki-input').focus();
   });
   document.getElementById('ki-schliessen').addEventListener('click', function () {

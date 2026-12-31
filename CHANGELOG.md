@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## v1.3.0 - 2026-12-31
+- KI provider selection in settings: Auto (free keyless service), Groq, Gemini
+- API key field (stored locally on the device only)
+- The KI assistant can now operate the app: it receives the open entries as
+  context and may add, complete or delete entries via an `AKTIONEN` protocol;
+  the raw protocol line is hidden from the displayed chat message
+
 ## v1.2.0 - 2026-12-31
 - Premium visual redesign: aurora background, glass panels, gradient accents,
   stat cards (Today / Open / Done), meta pills, staggered list animations

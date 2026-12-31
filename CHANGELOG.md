@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## v1.4.0 - 2026-12-31
+- On-device AI assistant: llama.cpp compiled for Android arm64 with a native JNI
+  bridge; model Qwen2.5-3B-Instruct GGUF (Q4_K_M, about 2 GB) is downloaded once
+  on first use and then runs fully offline on the device
+- Removed cloud provider and API key settings; the assistant runs locally only
+- The web version shows a preview card explaining that the assistant is app-only
+- Assistant can still operate the app (add, complete, delete entries)
+
 ## v1.3.0 - 2026-12-31
 - KI provider selection in settings: Auto (free keyless service), Groq, Gemini
 - API key field (stored locally on the device only)

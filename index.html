@@ -487,6 +487,26 @@
       <button class="text-knopf" id="import">Wiederherstellen</button>
     </div>
   </div>
+  <div class="sheet-gruppe" style="margin-top:18px">
+    <div class="sheet-zeile">
+      <div>
+        <div class="name">KI-Anbieter</div>
+        <div class="unter">Auto = Gratis-Dienst ohne Schlüssel</div>
+      </div>
+      <select id="ki-provider" style="background:var(--karte-hell);color:var(--text);border:1px solid var(--trenner);border-radius:8px;padding:6px 8px;font-size:14px">
+        <option value="auto">Auto</option>
+        <option value="groq">Groq</option>
+        <option value="gemini">Gemini</option>
+      </select>
+    </div>
+    <div class="sheet-zeile">
+      <div>
+        <div class="name">API-Schlüssel</div>
+        <div class="unter">Bleibt nur auf diesem Gerät</div>
+      </div>
+      <input type="password" id="ki-key" placeholder="Schlüssel einfügen" style="width:150px;background:var(--karte-hell);color:var(--text);border:1px solid var(--trenner);border-radius:8px;padding:6px 8px;font-size:13px">
+    </div>
+  </div>
   <input type="file" id="import-datei" accept=".json,application/json" style="display:none">
   <div class="about">FakeOS 1.0 – läuft lokal auf deinem Gerät.<br>Keine Cloud, keine Konten, keine Verfolgung.</div>
 </div>
@@ -527,6 +547,8 @@
 
   var eintraege = ladeSchluessel(SCHLUESSEL_DATEN, []);
   var einstellungen = ladeSchluessel(SCHLUESSEL_EINSTELLUNGEN, { ton: true });
+  if (!einstellungen.kiProvider) { einstellungen.kiProvider = 'auto'; }
+  if (!einstellungen.kiKey) { einstellungen.kiKey = ''; }
   var aktiverFilter = 'alle';
 
   function speichern() { speichereSchluessel(SCHLUESSEL_DATEN, eintraege); }
@@ -1108,6 +1130,19 @@
     if (einstellungen.ton) { tonAbspielen(); }
   });
 
+  var kiProvFeld = document.getElementById('ki-provider');
+  var kiKeyFeld = document.getElementById('ki-key');
+  kiProvFeld.value = einstellungen.kiProvider;
+  kiKeyFeld.value = einstellungen.kiKey;
+  kiProvFeld.addEventListener('change', function () {
+    einstellungen.kiProvider = kiProvFeld.value;
+    EinstellungenSpeichern();
+  });
+  kiKeyFeld.addEventListener('change', function () {
+    einstellungen.kiKey = kiKeyFeld.value.trim();
+    EinstellungenSpeichern();
+  });
+
   /* Export / Import */
   document.getElementById('export').addEventListener('click', function () {
     var daten = JSON.stringify(eintraege, null, 2);
@@ -1174,10 +1209,100 @@
     kiVerlauf.forEach(function (m) {
       var d = document.createElement('div');
       d.className = 'ki-msg ' + (m.rol === 'user' ? 'user' : 'ki');
-      d.textContent = m.text;
+      d.textContent = m.rol === 'ki' ? m.text.replace(/AKTIONEN:\s*\[[\s\S]*\]/, '').trim() : m.text;
       v.appendChild(d);
     });
     v.scrollTop = v.scrollHeight;
+  }
+
+  function eintragKurzfassung() {
+    return eintraege.filter(function (e) { return !e.erledigt; }).slice(0, 30).map(function (e) {
+      return { text: e.text, typ: e.typ, datum: e.datum, zeit: e.zeit };
+    });
+  }
+
+  function systemPrompt() {
+    return 'Du bist der FakeOS-Assistent. Antworte auf Deutsch, kurz und klar.\n' +
+      'Du kannst die App steuern. Aktuelle offene Einträge: ' + JSON.stringify(eintragKurzfassung()) + '.\n' +
+      'Wenn die Person bittet, einen Eintrag anzulegen, zu erledigen oder zu löschen, hänge genau EINE Zeile ans Ende deiner Antwort:\n' +
+      'AKTIONEN: [{"aktion":"hinzufuegen","text":"Titel","datum":"JJJJ-MM-TT oder null","zeit":"HH:MM oder null"}]\n' +
+      'oder {"aktion":"erledigen","text":"Teiltext"} oder {"aktion":"loschen","text":"Teiltext"}.\n' +
+      'Mehrere Aktionen sind im Array erlaubt. Ohne App-Aktion diese Zeile weglassen.';
+  }
+
+  function kiAktionenAusfuehren(antwort) {
+    var m = antwort.match(/AKTIONEN:\s*(\[[\s\S]*\])/);
+    if (!m) { return; }
+    var liste;
+    try { liste = JSON.parse(m[1]); } catch (e) { return; }
+    if (!Array.isArray(liste)) { return; }
+    var anzahl = 0;
+    liste.forEach(function (a) {
+      if (!a || !a.aktion) { return; }
+      if (a.aktion === 'hinzufuegen' && a.text) {
+        eintraege.push({
+          id: Date.now() + Math.random(), text: String(a.text),
+          typ: (a.datum || a.zeit) ? 'termin' : 'aufgabe',
+          datum: a.datum || null, zeit: a.zeit || null,
+          erstellt: Date.now(), erledigt: false, erledigtAm: null,
+          vorGemeldet: false, punktGemeldet: false
+        });
+        anzahl++;
+      } else if (a.aktion === 'erledigen') {
+        var t = besteUebereinstimmung(a.text || '');
+        if (t) { t.erledigt = true; t.erledigtAm = Date.now(); anzahl++; }
+      } else if (a.aktion === 'loschen' || a.aktion === 'löschen') {
+        var l = besteUebereinstimmung(a.text || '');
+        if (l) { var i = eintraege.indexOf(l); if (i >= 0) { eintraege.splice(i, 1); anzahl++; } }
+      }
+    });
+    if (anzahl > 0) {
+      speichern(); render();
+      hinweis('KI hat gehandelt', anzahl + (anzahl === 1 ? ' Änderung' : ' Änderungen') + ' in der App vorgenommen.');
+    }
+  }
+
+  function kiAnfrage(nachrichten) {
+    var provider = einstellungen.kiProvider || 'auto';
+    var key = (einstellungen.kiKey || '').trim();
+    if (provider === 'groq' && key) {
+      return fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
+        body: JSON.stringify({ model: 'llama-3.3-70b-versatile', messages: nachrichten })
+      }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.json(); })
+        .then(function (j) { return j.choices[0].message.content; });
+    }
+    if (provider === 'gemini' && key) {
+      var inhalte = [];
+      nachrichten.forEach(function (mm) {
+        if (mm.role === 'system') { return; }
+        inhalte.push({ role: mm.role === 'user' ? 'user' : 'model', parts: [{ text: mm.content }] });
+      });
+      var sys = null;
+      nachrichten.forEach(function (mm) { if (mm.role === 'system') { sys = mm; } });
+      var body = { contents: inhalte };
+      if (sys) { body.systemInstruction = { parts: [{ text: sys.content }] }; }
+      return fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=' + encodeURIComponent(key), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.json(); })
+        .then(function (j) { return j.candidates[0].content.parts[0].text; });
+    }
+    return fetch('https://text.pollinations.ai/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: nachrichten })
+    }).then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.text(); })
+      .then(function (t) {
+        var text2 = t.trim();
+        try {
+          var j = JSON.parse(text2);
+          if (j && j.choices && j.choices[0] && j.choices[0].message) { text2 = j.choices[0].message.content; }
+        } catch (e) {}
+        return text2;
+      });
   }
 
   function kiSenden() {
@@ -1197,7 +1322,7 @@
     v.appendChild(tipp);
     v.scrollTop = v.scrollHeight;
 
-    var nachrichten = [{ role: 'system', content: 'Du bist ein hilfreicher, freundlicher Assistent. Antworte auf Deutsch, kurz und klar.' }];
+    var nachrichten = [{ role: 'system', content: systemPrompt() }];
     kiVerlauf.slice(-9, -1).forEach(function (m) {
       nachrichten.push({ role: m.rol === 'user' ? 'user' : 'assistant', content: m.text });
     });
@@ -1209,19 +1334,11 @@
       kiZeichnen();
     }
     function kiHolen(versuch) {
-      fetch('https://text.pollinations.ai/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: nachrichten })
-      })
-        .then(function (r) { if (!r.ok) { throw new Error('Status ' + r.status); } return r.text(); })
-        .then(function (antwort) {
-          var text2 = antwort.trim();
-          try {
-            var j = JSON.parse(text2);
-            if (j && j.choices && j.choices[0] && j.choices[0].message) { text2 = j.choices[0].message.content; }
-          } catch (e) {}
-          kiVerlauf.push({ rol: 'ki', text: text2 || '(keine Antwort)' });
+      kiAnfrage(nachrichten)
+        .then(function (text2) {
+          var sauber = (text2 || '(keine Antwort)').trim();
+          kiVerlauf.push({ rol: 'ki', text: sauber });
+          kiAktionenAusfuehren(sauber);
           kiFertig();
         })
         .catch(function () {
